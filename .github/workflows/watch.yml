@@ -1,1 +1,60 @@
-pbcopy < "/Users/iverner/My projects/malaga-ticket-agent/github-upload/.github/workflows/watch.yml"
+name: Ticket watcher
+
+on:
+  schedule:
+    # Every 15 minutes, December and January only (GitHub may start runs late)
+    - cron: "7,22,37,52 * * 12,1 *"
+  workflow_dispatch:   # "Run workflow" button: checks now and always reports
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ticket-watcher
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      TZ: Europe/Madrid
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Make sure the Telegram secrets are set
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::error::Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID as repository secrets"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install browser
+        run: |
+          pip install playwright==1.60.0
+          python -m playwright install --with-deps chromium
+      - name: Load the previous result
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: state-
+      - name: Check tickets
+        run: python check_tickets.py ${{ github.event_name == 'workflow_dispatch' && '--force --report' || '' }}
+      - name: Save the result
+        if: always() && hashFiles('state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshot
+          path: snapshots/
+          retention-days: 3
+          if-no-files-found: ignore
